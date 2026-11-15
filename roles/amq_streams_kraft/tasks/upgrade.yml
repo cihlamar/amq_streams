@@ -25,6 +25,9 @@
   ansible.builtin.debug:
     msg: "Upgrading KRaft from Kafka {{ __current_kafka_version.stdout | default('unknown') }} to {{ amq_streams_common_product_version }}"
 
+- name: "Check for KRaft data in the pre-1.0.5 location (before stopping)."
+  ansible.builtin.include_tasks: migrate_data_dir.yml
+
 - name: "Stop KRaft service: {{ amq_streams_kraft_service_name }}"
   become: "{{ amq_streams_kraft_priv_escalation }}"
   ansible.builtin.service:

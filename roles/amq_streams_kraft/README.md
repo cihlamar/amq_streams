@@ -15,6 +15,7 @@ This role orchestrates the initialization and configuration of Apache Kafka in K
 | `amq_streams_kafka_home` | `{{ amq_streams_install_dir }}/kafka_{{ amq_streams_common_version }}/` | The absolute path to the Kafka installation home directory. |
 | `amq_streams_kraft_config_dir` | `{{ amq_streams_kafka_home }}/config` | The directory containing `server.properties` and other config files. |
 | `amq_streams_kraft_data_dir` | `/var/lib/{{ amq_streams_kraft_service_name }}` | The directory where Kafka stores its KRaft metadata and log data. |
+| `amq_streams_kraft_migrate_legacy_data_dir` | `false` | Move KRaft data found in the pre-1.0.5 location to `amq_streams_kraft_data_dir`. See [Data directory location](#data-directory-location-upgrading-from-collection-104-or-older). |
 | `amq_streams_cluster_id` | `""` | The UUID of the Kafka cluster. If left empty, the role will auto-generate a random UUID during the first run. |
 | `amq_streams_kraft_node_id` | `1` | The unique integer ID for this specific broker/controller node. **Must be unique per host.** |
 | `amq_streams_kraft_process_roles` | `"broker,controller"` | Defines the role of this node. Options: `broker`, `controller`, or `broker,controller` (combined). |
@@ -52,6 +53,37 @@ This role is self-contained and does **not** require `amq_streams_broker`. It co
     # Configure, format storage, and start Kafka
     - role: amq_streams_kraft
 ```
+
+## Data directory location (upgrading from collection 1.0.4 or older)
+
+Collection releases up to 1.0.4 stored KRaft data inside the versioned Kafka home
+(`<install_dir>/kafka_<version>/data/kraft`). The default `amq_streams_kraft_data_dir` is now
+`/var/lib/{{ amq_streams_kraft_service_name }}`, so the data survives Kafka version upgrades.
+
+On existing deployments the role detects data in the old location and never formats a new,
+empty cluster over it:
+
+| `amq_streams_kraft_migrate_legacy_data_dir` | Old data found in one location | Old data found in several locations |
+|---|---|---|
+| `false` (default) | The role fails with instructions. Nothing is changed. | The role fails. Nothing is changed. |
+| `true` | The role stops Kafka and moves the data to `amq_streams_kraft_data_dir`. | The role fails. Nothing is changed. |
+
+New installs and deployments already using the new location are not affected, and the check
+produces no output.
+
+To migrate, run your playbook once with the variable enabled:
+
+```yaml
+- hosts: kafka_nodes
+  vars:
+    amq_streams_kraft_migrate_legacy_data_dir: true
+  roles:
+    - role: amq_streams_kraft
+```
+
+To keep the data where it is instead, set `amq_streams_kraft_data_dir` to that **fixed** path
+(for example `/opt/kafka_2.13-4.0.0/data/kraft`). Do not use a path based on
+`amq_streams_kafka_home`: it changes with every Kafka version.
 
 ## Rolling Upgrade
 

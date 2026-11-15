@@ -1,0 +1,112 @@
+---
+# Releases up to 1.0.4 stored KRaft data inside the versioned Kafka home
+# (<install_dir>/kafka_<version>/data/kraft). The default is now
+# /var/lib/<service_name>. If the configured data dir is not formatted but legacy
+# data exists, never format a new cluster over it:
+#   amq_streams_kraft_migrate_legacy_data_dir: false (default) -> fail and explain
+#   amq_streams_kraft_migrate_legacy_data_dir: true            -> move it (exactly one found)
+# Silent (no output) when there is nothing to do.
+- name: "Check if configured KRaft data dir is already formatted: {{ amq_streams_kraft_data_dir }}"
+  ansible.builtin.stat:
+    path: "{{ amq_streams_kraft_data_dir }}/meta.properties"
+  register: __kraft_data_dir_meta
+
+- name: "Look for legacy KRaft data dirs (pre-1.0.5 layout)."
+  when: not __kraft_data_dir_meta.stat.exists
+  block:
+    - name: "Find Kafka installations in {{ amq_streams_common_install_dir | default(amq_streams_install_dir) }}"
+      ansible.builtin.find:
+        paths: "{{ amq_streams_common_install_dir | default(amq_streams_install_dir) }}"
+        patterns: "kafka_*"
+        file_type: directory
+      register: __kraft_kafka_homes
+
+    - name: "Check for formatted legacy KRaft data dirs."
+      ansible.builtin.stat:
+        path: "{{ item.path }}/data/kraft/meta.properties"
+      loop: "{{ __kraft_kafka_homes.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: __kraft_legacy_meta
+
+    - name: "Set legacy KRaft data dir facts."
+      ansible.builtin.set_fact:
+        __kraft_legacy_data_dirs: >-
+          {{ __kraft_legacy_meta.results | selectattr('stat.exists') |
+             map(attribute='item.path') | map('regex_replace', '$', '/data/kraft') | list }}
+
+    - name: "Stop: existing KRaft data found, migration not enabled."
+      ansible.builtin.fail:
+        msg: >-
+          Existing KRaft data found in {{ __kraft_legacy_data_dirs[0] }} (layout of collection
+          releases <= 1.0.4), but the configured data dir {{ amq_streams_kraft_data_dir }} is empty.
+          Nothing was changed. Continuing would format a NEW, EMPTY cluster. To keep your data, re-run with
+          amq_streams_kraft_migrate_legacy_data_dir=true (the role stops Kafka and moves the data to
+          {{ amq_streams_kraft_data_dir }}), or set amq_streams_kraft_data_dir to a FIXED path holding your data
+          (not one based on amq_streams_kafka_home, which changes with every Kafka version).
+      when:
+        - __kraft_legacy_data_dirs | length == 1
+        - not amq_streams_kraft_migrate_legacy_data_dir | bool
+
+    - name: "Stop: multiple legacy KRaft data dirs found."
+      ansible.builtin.fail:
+        msg: >-
+          Existing KRaft data found in more than one location: {{ __kraft_legacy_data_dirs | join(', ') }}.
+          Nothing was changed, and the role cannot tell which one is live. Remove the stale copies, or set
+          amq_streams_kraft_data_dir to the FIXED path of the live data dir.
+      when: __kraft_legacy_data_dirs | length > 1
+
+    - name: "Migrate legacy KRaft data dir to {{ amq_streams_kraft_data_dir }}"
+      when:
+        - __kraft_legacy_data_dirs | length == 1
+        - amq_streams_kraft_migrate_legacy_data_dir | bool
+      become: "{{ amq_streams_kraft_priv_escalation }}"
+      block:
+        - name: "Check target data dir contents: {{ amq_streams_kraft_data_dir }}"
+          ansible.builtin.find:
+            paths: "{{ amq_streams_kraft_data_dir }}"
+            hidden: true
+            file_type: any
+          register: __kraft_target_contents
+
+        - name: "Stop: target data dir is not empty."
+          ansible.builtin.fail:
+            msg: >-
+              Cannot migrate {{ __kraft_legacy_data_dirs[0] }}: target {{ amq_streams_kraft_data_dir }}
+              is not empty but has no meta.properties. Nothing was changed. Inspect and clean it up manually.
+          when: __kraft_target_contents.matched > 0
+
+        - name: "Stop KRaft service before moving data: {{ amq_streams_kraft_service_name }}"
+          ansible.builtin.service:
+            name: "{{ amq_streams_kraft_service_name }}"
+            state: stopped
+          failed_when: false
+
+        - name: "Ensure parent of target data dir exists."
+          ansible.builtin.file:
+            path: "{{ amq_streams_kraft_data_dir | dirname }}"
+            state: directory
+            mode: '0755'
+
+        - name: "Remove empty target data dir."
+          ansible.builtin.file:
+            path: "{{ amq_streams_kraft_data_dir }}"
+            state: absent
+
+        - name: "Move KRaft data: {{ __kraft_legacy_data_dirs[0] }} -> {{ amq_streams_kraft_data_dir }}"
+          ansible.builtin.command:
+            cmd: "mv {{ __kraft_legacy_data_dirs[0] | quote }} {{ amq_streams_kraft_data_dir | quote }}"
+            creates: "{{ amq_streams_kraft_data_dir }}/meta.properties"
+
+        - name: "Enforce ownership on migrated KRaft data dir."
+          ansible.builtin.file:
+            path: "{{ amq_streams_kraft_data_dir }}"
+            state: directory
+            owner: "{{ amq_streams_kraft_user | default('kafka') }}"
+            group: "{{ amq_streams_kraft_group | default('kafka') }}"
+            mode: '0750'
+            recurse: true
+
+        - name: "Report KRaft data migration."
+          ansible.builtin.debug:
+            msg: "Migrated existing KRaft data from {{ __kraft_legacy_data_dirs[0] }} to {{ amq_streams_kraft_data_dir }}"

@@ -3,6 +3,9 @@ amq_streams_install_dir: "/opt"
 amq_streams_kafka_home: "{{ amq_streams_common_home }}"
 amq_streams_kraft_config_dir: "{{ amq_streams_kafka_home }}/config"
 amq_streams_kraft_data_dir: "/var/lib/{{ amq_streams_kraft_service_name }}"
+# If KRaft data is found in the pre-1.0.5 location (<install_dir>/kafka_<version>/data/kraft):
+# false = fail with instructions, true = move it to amq_streams_kraft_data_dir
+amq_streams_kraft_migrate_legacy_data_dir: false
 amq_streams_cluster_id: ""
 amq_streams_kraft_node_id: 1
 amq_streams_kraft_listener_port: 9092

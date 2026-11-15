@@ -21,6 +21,15 @@ argument_specs:
                 description: "Path to the KRaft data directory"
                 type: "str"
 
+            amq_streams_kraft_migrate_legacy_data_dir:
+                default: false
+                description: >-
+                    What to do when amq_streams_kraft_data_dir is not formatted but KRaft data exists in the
+                    pre-1.0.5 location (<install_dir>/kafka_<version>/data/kraft). false: fail with instructions,
+                    nothing is changed. true: stop Kafka and move the data to amq_streams_kraft_data_dir.
+                    Fails in both cases if more than one legacy data dir is found.
+                type: "bool"
+
             amq_streams_cluster_id:
                 default: ""
                 description: "Kafka cluster ID for KRaft mode"

@@ -1,4 +1,7 @@
 ---
+- name: Check for KRaft data in the pre-1.0.5 location
+  ansible.builtin.include_tasks: migrate_data_dir.yml
+
 - name: Configure KRaft node
   ansible.builtin.include_tasks: configure.yml
 

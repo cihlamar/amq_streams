@@ -1,0 +1,68 @@
+---
+# The user updates the collection (new data dir default) on an existing KRaft
+# deployment created with the 1.0.4 layout.
+
+# Step 1: regular playbook run with defaults -> must STOP with an explanation
+# and leave the running cluster untouched.
+- name: "Step 1: regular run with defaults (migration disabled) must stop safely"
+  hosts: all
+  vars_files:
+    - vars.yml
+  tasks:
+    - name: "Install Kafka."
+      ansible.builtin.include_role:
+        name: amq_streams_common
+
+    - name: "Run amq_streams_kraft with defaults."
+      block:
+        - name: "Run amq_streams_kraft."
+          ansible.builtin.include_role:
+            name: amq_streams_kraft
+        - name: "Role must not succeed here."
+          ansible.builtin.fail:
+            msg: "Expected the role to stop because legacy KRaft data exists, but it continued."
+      rescue:
+        - name: "Show the message the user gets."
+          ansible.builtin.debug:
+            msg: "{{ ansible_failed_result.msg }}"
+
+        - name: "Message points to the legacy data and the opt-in variable."
+          ansible.builtin.assert:
+            that:
+              - "'/opt/kafka_2.13-4.0.0/data/kraft' in ansible_failed_result.msg"
+              - "'amq_streams_kraft_migrate_legacy_data_dir=true' in ansible_failed_result.msg"
+
+    - name: "Nothing changed: Kafka still runs on the legacy config and data."
+      ansible.builtin.shell: >-
+        set -o pipefail &&
+        systemctl is-active amq_streams_kraft &&
+        grep -qx 'log.dirs=/opt/kafka_2.13-4.0.0/data/kraft' /opt/kafka_2.13-4.0.0/config/server.properties &&
+        test ! -e /var/lib/amq_streams_kraft/meta.properties
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+# Step 2: the user opts in to the migration.
+- name: "Step 2: regular run with amq_streams_kraft_migrate_legacy_data_dir=true"
+  hosts: all
+  vars_files:
+    - vars.yml
+  vars:
+    amq_streams_kraft_migrate_legacy_data_dir: true
+  roles:
+    - role: amq_streams_common
+    - role: amq_streams_kraft
+
+# Step 3: rolling upgrade to the next Kafka version.
+- name: "Step 3: rolling upgrade of KRaft to {{ migration_upgrade_version }}"
+  hosts: all
+  serial: 1
+  vars_files:
+    - vars.yml
+  tasks:
+    - name: "Rolling upgrade of KRaft to {{ migration_upgrade_version }}."
+      ansible.builtin.include_role:
+        name: amq_streams_kraft
+        tasks_from: upgrade.yml
+      vars:
+        amq_streams_common_product_version: "{{ migration_upgrade_version }}"

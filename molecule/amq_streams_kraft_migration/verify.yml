@@ -1,0 +1,105 @@
+---
+- name: "Verify existing KRaft data survived collection update and upgrade"
+  hosts: all
+  vars_files:
+    - vars.yml
+  vars:
+    __kafka_bin: "/opt/kafka_2.13-{{ migration_upgrade_version }}/bin"
+  tasks:
+    - name: Populate service facts
+      ansible.builtin.service_facts:
+
+    - name: "KRaft service is running"
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services["amq_streams_kraft.service"]["state"] == "running"
+
+    - name: "Service runs the upgraded Kafka binaries"
+      ansible.builtin.command: systemctl cat amq_streams_kraft
+      register: __unit
+      changed_when: false
+
+    - name: "Assert ExecStart points to {{ migration_upgrade_version }}"
+      ansible.builtin.assert:
+        that:
+          - "'kafka_2.13-' ~ migration_upgrade_version in __unit.stdout"
+        fail_msg: "{{ __unit.stdout }}"
+
+    - name: "Active config file (from ExecStart)"
+      ansible.builtin.set_fact:
+        __active_cfg: "{{ __unit.stdout | regex_search('ExecStart=\\S+\\s+(\\S+server\\.properties)', '\\1') | first }}"
+
+    - name: "Read log.dirs from active config"
+      ansible.builtin.command: "grep '^log.dirs=' {{ __active_cfg }}"
+      register: __logdirs
+      changed_when: false
+
+    - name: "Legacy data dir left behind?"
+      ansible.builtin.stat:
+        path: /opt/kafka_2.13-4.0.0/data/kraft
+      register: __legacy
+
+    - name: "REPORT: final state"
+      ansible.builtin.debug:
+        msg:
+          - "ExecStart config:  {{ __active_cfg }}"
+          - "active {{ __logdirs.stdout }}"
+          - "legacy dir /opt/kafka_2.13-4.0.0/data/kraft: {{ 'STILL EXISTS' if __legacy.stat.exists else 'gone (moved)' }}"
+
+    - name: "Active config uses the new version and the new data dir; legacy dir is gone"
+      ansible.builtin.assert:
+        that:
+          - "'/opt/kafka_2.13-' ~ migration_upgrade_version ~ '/config/server.properties' == __active_cfg"
+          - __logdirs.stdout == 'log.dirs=/var/lib/amq_streams_kraft'
+          - not __legacy.stat.exists
+
+    - name: "Read original and current cluster ID"
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /root/original_cluster_id
+        - /var/lib/amq_streams_kraft/meta.properties
+      register: __ids
+
+    - name: "REPORT: cluster ID"
+      ansible.builtin.debug:
+        msg:
+          - "original (converge, {{ '/opt/kafka_2.13-4.0.0/data/kraft' }}): {{ __ids.results[0].content | b64decode | trim }}"
+          - "now (/var/lib/amq_streams_kraft/meta.properties):    {{ __ids.results[1].content | b64decode | regex_search('cluster.id=(\\S+)', '\\1') | first }}"
+
+    - name: "Cluster ID is unchanged (no re-format)"
+      ansible.builtin.assert:
+        that:
+          - (__ids.results[0].content | b64decode | trim) in (__ids.results[1].content | b64decode)
+        fail_msg: >-
+          Cluster was re-formatted. Original: {{ __ids.results[0].content | b64decode | trim }},
+          now: {{ __ids.results[1].content | b64decode | regex_search('cluster.id=\S+') }}
+
+    - name: "Topic still exists: {{ migration_topic }}"
+      ansible.builtin.command: "{{ __kafka_bin }}/kafka-topics.sh --bootstrap-server {{ migration_bootstrap }} --list"
+      register: __topics
+      changed_when: false
+      until: __topics.rc == 0
+      retries: 12
+      delay: 5
+
+    - name: "Assert topic present"
+      ansible.builtin.assert:
+        that:
+          - migration_topic in __topics.stdout_lines
+        fail_msg: "Topics now: {{ __topics.stdout_lines }}"
+
+    - name: "Consume all messages from the beginning"
+      ansible.builtin.command: >-
+        {{ __kafka_bin }}/kafka-console-consumer.sh --bootstrap-server {{ migration_bootstrap }}
+        --topic {{ migration_topic }} --partition 0 --offset earliest
+        --max-messages {{ migration_message_count }} --timeout-ms 60000
+      register: __consumed
+      changed_when: false
+
+    - name: "All {{ migration_message_count }} messages are still there"
+      ansible.builtin.assert:
+        that:
+          - __consumed.stdout_lines | length == migration_message_count | int
+          - "'msg-1' in __consumed.stdout_lines"
+          - "'msg-' ~ migration_message_count in __consumed.stdout_lines"

@@ -1,0 +1,50 @@
+---
+# Simulate an existing KRaft deployment created by a released collection
+# (1.0.0 - 1.0.4), where the data dir defaulted to a path inside the
+# versioned Kafka home, and put some data into it.
+- name: "Deploy KRaft with the pre-upgrade (released) data dir layout"
+  hosts: all
+  vars_files:
+    - vars.yml
+  vars:
+    # Default of amq_streams_kraft_data_dir in releases 1.0.0 - 1.0.4
+    amq_streams_kraft_data_dir: "{{ amq_streams_kafka_home }}/data/kraft"
+  roles:
+    - role: amq_streams_common
+    - role: amq_streams_kraft
+  tasks:
+    - name: "Validate that KRaft deployment is functional."
+      ansible.builtin.include_role:
+        name: amq_streams_kraft
+        tasks_from: validate.yml
+
+    - name: "Create test topic: {{ migration_topic }}"
+      ansible.builtin.command: >-
+        {{ amq_streams_kafka_home }}/bin/kafka-topics.sh --bootstrap-server {{ migration_bootstrap }}
+        --create --if-not-exists --topic {{ migration_topic }} --partitions 1 --replication-factor 1
+      changed_when: true
+
+    - name: "Produce {{ migration_message_count }} messages to {{ migration_topic }}"
+      ansible.builtin.shell: >-
+        set -o pipefail &&
+        seq 1 {{ migration_message_count }} | sed 's/^/msg-/' |
+        {{ amq_streams_kafka_home }}/bin/kafka-console-producer.sh
+        --bootstrap-server {{ migration_bootstrap }} --topic {{ migration_topic }}
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: "Read cluster ID of the existing deployment"
+      ansible.builtin.slurp:
+        src: "{{ amq_streams_kraft_data_dir }}/meta.properties"
+      register: __meta
+
+    - name: "Show original cluster ID"
+      ansible.builtin.debug:
+        msg: "Original cluster ID: {{ (__meta.content | b64decode | regex_search('cluster.id=(\\S+)', '\\1')) | first }}"
+
+    - name: "Record original cluster ID on the host for verify"
+      ansible.builtin.copy:
+        content: "{{ (__meta.content | b64decode | regex_search('cluster.id=(\\S+)', '\\1')) | first }}"
+        dest: /root/original_cluster_id
+        mode: '0644'
